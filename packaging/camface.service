@@ -1,0 +1,25 @@
+[Unit]
+Description=CaM Low-Footprint Face Monitoring Daemon
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+WorkingDirectory=/mnt/windows_d/Github/CaM
+ExecStart=%h/.local/bin/camface run --config /mnt/windows_d/Github/CaM/config.toml
+PassEnvironment=DISPLAY WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR
+Restart=on-failure
+RestartSec=5
+
+# Keep desktop usage completely unaffected
+Nice=10
+IOSchedulingClass=idle
+CPUQuota=30%
+MemoryHigh=96M
+MemoryMax=160M
+
+# Security hardening (allows V4L2 camera, DBus, and X11 socket access for notify-send)
+NoNewPrivileges=true
+
+[Install]
+WantedBy=graphical-session.target

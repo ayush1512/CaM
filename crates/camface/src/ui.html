@@ -1,0 +1,311 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>CaM — Face Monitor</title>
+<style>
+  :root {
+    --bg: #0f1115; --card: #171b22; --border: #262c36; --text: #e6e9ef;
+    --muted: #8b94a5; --accent: #4c8dff; --ok: #2ecc71; --warn: #f59e0b; --bad: #ef4444;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); }
+  header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;
+           padding: 12px 20px; background: var(--card); border-bottom: 1px solid var(--border); position: sticky; top: 0; z-index: 10; }
+  .brand { font-weight: 700; font-size: 16px; letter-spacing: .3px; }
+  .pills { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .pill { font-size: 12px; padding: 3px 9px; border-radius: 999px; background: #1e2430; border: 1px solid var(--border); color: var(--muted); }
+  .pill b { color: var(--text); font-weight: 600; }
+  .pill.fallback { border-color: var(--warn); color: var(--warn); }
+  .pill.ok { border-color: #245c3f; color: #7ae5a8; }
+  nav { display: flex; gap: 4px; padding: 10px 20px 0; border-bottom: 1px solid var(--border); background: #12151b; overflow-x: auto; }
+  nav button { background: none; border: none; color: var(--muted); padding: 9px 14px; cursor: pointer;
+               border-bottom: 2px solid transparent; font-weight: 500; white-space: nowrap; }
+  nav button.active { color: var(--text); border-bottom-color: var(--accent); }
+  main { padding: 18px 20px 40px; max-width: 1200px; margin: 0 auto; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 14px; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+  .thumbs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+  .thumbs img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 6px; background: #0a0c10; }
+  .cover { width: 72px; height: 72px; border-radius: 8px; object-fit: cover; background: #0a0c10; flex-shrink: 0; }
+  .row { display: flex; align-items: center; gap: 10px; }
+  .between { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .muted { color: var(--muted); font-size: 12px; }
+  button.btn, .btn { background: #232a36; border: 1px solid var(--border); color: var(--text); border-radius: 6px;
+                     padding: 6px 10px; font-size: 12px; cursor: pointer; }
+  button.btn:hover { background: #2d3646; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.danger { border-color: #5d2525; color: #ff8c8c; }
+  input[type="text"] { background: #0e1116; border: 1px solid var(--border); color: var(--text);
+                       border-radius: 6px; padding: 6px 8px; font-size: 12px; width: 100%; }
+  .preview-box { margin-bottom: 16px; background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 12px; text-align: center; }
+  .preview-box img { max-width: 100%; max-height: 360px; border-radius: 8px; }
+  table { width: 100%; border-collapse: collapse; background: var(--card); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+  th, td { text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--border); font-size: 13px; }
+  th { color: var(--muted); font-weight: 600; font-size: 12px; background: #141820; }
+  .hidden { display: none !important; }
+  .empty { color: var(--muted); padding: 28px; text-align: center; background: var(--card); border: 1px dashed var(--border); border-radius: 10px; }
+  #toast { position: fixed; bottom: 18px; right: 18px; background: #222a38; border: 1px solid var(--border);
+           padding: 9px 14px; border-radius: 8px; font-size: 13px; opacity: 0; transition: opacity .2s; pointer-events: none; }
+  #toast.show { opacity: 1; }
+</style>
+</head>
+<body>
+<header>
+  <div class="row">
+    <span class="brand">CaM Face Monitor</span>
+    <div class="pills" id="statusPills"></div>
+  </div>
+  <div class="row">
+    <button class="btn" id="togglePreviewBtn" onclick="togglePreview()">Live Preview</button>
+    <button class="btn" onclick="triggerRefine()">Refine Clusters</button>
+  </div>
+</header>
+<nav>
+  <button class="active" data-tab="clusters" onclick="switchTab('clusters')">Unlabeled</button>
+  <button data-tab="persons" onclick="switchTab('persons')">People</button>
+  <button data-tab="review" onclick="switchTab('review')">Review</button>
+  <button data-tab="sightings" onclick="switchTab('sightings')">Sightings</button>
+  <button data-tab="settings" onclick="switchTab('settings')">Settings</button>
+</nav>
+<main>
+  <div id="previewBox" class="preview-box hidden">
+    <img id="previewImg" alt="Live camera preview" />
+    <div class="muted" style="margin-top:6px">Preview encodes JPEG frames only while open (0% overhead when closed).</div>
+  </div>
+  <section id="tab-clusters"></section>
+  <section id="tab-persons" class="hidden"></section>
+  <section id="tab-review" class="hidden"></section>
+  <section id="tab-sightings" class="hidden"></section>
+  <section id="tab-settings" class="hidden"></section>
+</main>
+<div id="toast"></div>
+<script>
+let currentTab = 'clusters';
+let previewOn = false;
+
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+function fmtTs(ts) {
+  if (!ts) return '—';
+  return new Date(ts * 1000).toLocaleString();
+}
+function fmtBytes(b) {
+  if (b < 1024*1024) return (b/1024).toFixed(0) + ' KB';
+  return (b/(1024*1024)).toFixed(1) + ' MB';
+}
+function toast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  setTimeout(() => el.classList.remove('show'), 2400);
+}
+async function api(path, opts={}) {
+  const res = await fetch(path, {
+    headers: { 'Content-Type': 'application/json' },
+    ...opts,
+  });
+  if (!res.ok) throw new Error(await res.text());
+  return res.json();
+}
+function togglePreview() {
+  previewOn = !previewOn;
+  const box = document.getElementById('previewBox');
+  const img = document.getElementById('previewImg');
+  const btn = document.getElementById('togglePreviewBtn');
+  if (previewOn) {
+    box.classList.remove('hidden');
+    img.src = '/api/preview.mjpg?t=' + Date.now();
+    btn.textContent = 'Hide Preview';
+  } else {
+    box.classList.add('hidden');
+    img.src = '';
+    btn.textContent = 'Live Preview';
+  }
+}
+function switchTab(tab) {
+  currentTab = tab;
+  document.querySelectorAll('nav button').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
+  ['clusters','persons','review','sightings','settings'].forEach(t => {
+    document.getElementById('tab-' + t).classList.toggle('hidden', t !== tab);
+  });
+  refresh();
+}
+async function loadStatus() {
+  const data = await api('/api/status');
+  const r = data.runtime, s = data.storage;
+  const camClass = r.using_fallback ? 'pill fallback' : (r.camera_name ? 'pill ok' : 'pill');
+  const camText = r.camera_name || (r.camera_error ? 'No camera' : 'Starting…');
+  document.getElementById('statusPills').innerHTML = `
+    <span class="${camClass}">Cam: <b>${esc(camText)}</b></span>
+    <span class="pill">RSS: <b>${r.rss_mb.toFixed(1)} MB</b> (peak ${r.hwm_mb.toFixed(1)})</span>
+    <span class="pill">Det: <b>${r.detect_fps.toFixed(1)} fps</b> (${(r.det_ms || 0).toFixed(1)} ms)</span>
+    <span class="pill">People: <b>${s.persons}</b> · Unlabeled: <b>${s.unlabeled_clusters}</b></span>
+  `;
+  return data;
+}
+async function loadClusters() {
+  const el = document.getElementById('tab-clusters');
+  const rows = await api('/api/clusters?unlabeled=1');
+  if (!rows.length) { el.innerHTML = '<div class="empty">No unlabeled face clusters right now. Step in front of the camera to capture faces.</div>'; return; }
+  el.innerHTML = '<div class="grid">' + rows.map(c => `
+    <div class="card">
+      <div class="between">
+        <b>Cluster #${c.id}</b>
+        <span class="muted">${c.sample_count} samples</span>
+      </div>
+      <div class="thumbs">${c.crops.slice(0,6).map(p => `<img src="/api/crops/${encodeURI(p)}" loading="lazy" />`).join('')}</div>
+      <div class="muted">Last seen: ${fmtTs(c.last_seen)}</div>
+      <div class="row">
+        <input type="text" id="lbl-${c.id}" placeholder="Enter person name…" onkeydown="if(event.key==='Enter')labelCluster(${c.id})" />
+        <button class="btn primary" onclick="labelCluster(${c.id})">Label</button>
+      </div>
+      <div class="between">
+        <button class="btn" onclick="ignoreCluster(${c.id})">Ignore</button>
+        <button class="btn danger" onclick="deleteCluster(${c.id})">Delete</button>
+      </div>
+    </div>
+  `).join('') + '</div>';
+}
+async function loadPersons() {
+  const el = document.getElementById('tab-persons');
+  const rows = await api('/api/persons');
+  if (!rows.length) { el.innerHTML = '<div class="empty">No labeled people yet. Label an unlabeled cluster first.</div>'; return; }
+  el.innerHTML = '<div class="grid">' + rows.map(p => `
+    <div class="card">
+      <div class="row">
+        ${p.cover_crop ? `<img class="cover" src="/api/crops/${encodeURI(p.cover_crop)}" />` : `<div class="cover"></div>`}
+        <div style="flex:1; min-width:0">
+          <div style="font-weight:700; font-size:15px">${esc(p.name)}</div>
+          <div class="muted">${p.sample_count} samples · ${p.cluster_count} cluster(s)</div>
+          <div class="muted">Last seen: ${fmtTs(p.last_seen)}</div>
+        </div>
+      </div>
+      <div class="between">
+        <label class="row muted" style="cursor:pointer">
+          <input type="checkbox" ${p.notify_enabled ? 'checked' : ''} onchange="toggleNotify(${p.id}, this.checked)" />
+          Alerts
+        </label>
+        <div class="row">
+          <button class="btn" onclick="renamePerson(${p.id}, '${esc(p.name)}')">Rename</button>
+          <button class="btn danger" onclick="deletePerson(${p.id}, '${esc(p.name)}')">Delete</button>
+        </div>
+      </div>
+    </div>
+  `).join('') + '</div>';
+}
+async function loadReview() {
+  const el = document.getElementById('tab-review');
+  const data = await api('/api/review');
+  let html = '<h3 style="margin:0 0 10px">Merge Suggestions</h3>';
+  if (!data.suggestions.length) {
+    html += '<div class="empty" style="margin-bottom:18px">No merge suggestions pending.</div>';
+  } else {
+    html += '<div class="grid" style="margin-bottom:20px">' + data.suggestions.map(m => `
+      <div class="card">
+        <div class="between"><b>Similarity ${(m.similarity*100).toFixed(0)}%</b><span class="muted">#${m.cluster_a} ↔ #${m.cluster_b}</span></div>
+        <div class="row" style="justify-content:space-around">
+          <div style="text-align:center">${m.crop_a ? `<img class="cover" src="/api/crops/${encodeURI(m.crop_a)}" />` : ''}<div class="muted">${esc(m.name_a || ('#'+m.cluster_a))} (${m.count_a})</div></div>
+          <div style="text-align:center">${m.crop_b ? `<img class="cover" src="/api/crops/${encodeURI(m.crop_b)}" />` : ''}<div class="muted">${esc(m.name_b || ('#'+m.cluster_b))} (${m.count_b})</div></div>
+        </div>
+        <div class="between">
+          <button class="btn primary" onclick="resolveSuggestion(${m.id},'accept')">Merge</button>
+          <button class="btn" onclick="resolveSuggestion(${m.id},'dismiss')">Dismiss</button>
+        </div>
+      </div>
+    `).join('') + '</div>';
+  }
+  html += '<h3 style="margin:0 0 10px">Ambiguous Captures (No Drift Queue)</h3>';
+  if (!data.ambiguous.length) {
+    html += '<div class="empty">No ambiguous captures pending review.</div>';
+  } else {
+    html += '<div class="grid">' + data.ambiguous.map(s => `
+      <div class="card">
+        <div class="row">
+          ${s.crop_path ? `<img class="cover" src="/api/crops/${encodeURI(s.crop_path)}" />` : ''}
+          <div>
+            <div><b>Sample #${s.id}</b></div>
+            <div class="muted">Nearest: #${s.cluster_id ?? '—'} (${(s.confidence*100).toFixed(0)}%)</div>
+            <div class="muted">Quality: ${s.quality.toFixed(2)} · ${s.bbox_size}px</div>
+            <div class="muted">${fmtTs(s.captured_at)}</div>
+          </div>
+        </div>
+        <div class="between">
+          <button class="btn" onclick="splitSample(${s.id})">New Cluster</button>
+          <button class="btn danger" onclick="discardSample(${s.id})">Discard</button>
+        </div>
+      </div>
+    `).join('') + '</div>';
+  }
+  el.innerHTML = html;
+}
+async function loadSightings() {
+  const el = document.getElementById('tab-sightings');
+  const rows = await api('/api/sightings');
+  if (!rows.length) { el.innerHTML = '<div class="empty">No sightings logged yet.</div>'; return; }
+  el.innerHTML = `<table><thead><tr><th>Face</th><th>Identity</th><th>Camera</th><th>Match</th><th>Started</th><th>Frames</th></tr></thead><tbody>` +
+    rows.map(s => `<tr>
+      <td>${s.cover_crop ? `<img src="/api/crops/${encodeURI(s.cover_crop)}" style="width:36px;height:36px;border-radius:6px;object-fit:cover" />` : '—'}</td>
+      <td><b>${esc(s.person_name || ('Cluster #' + s.cluster_id))}</b></td>
+      <td>${esc(s.camera_name)}</td>
+      <td>${(s.best_sim*100).toFixed(0)}%</td>
+      <td class="muted">${fmtTs(s.started_at)}</td>
+      <td>${s.frames_seen}</td>
+    </tr>`).join('') + '</tbody></table>';
+}
+async function loadSettings(statusData) {
+  const d = statusData || await loadStatus();
+  const r = d.runtime, s = d.storage, c = d.config;
+  document.getElementById('tab-settings').innerHTML = `
+    <div class="grid">
+      <div class="card">
+        <b>Runtime & Memory</b>
+        <div class="muted">Embedder: ${esc(r.embedder_model_id)} (${r.embedder_dim}-d)</div>
+        <div class="muted">Current RSS: ${r.rss_mb.toFixed(1)} MB · Peak HWM: ${r.hwm_mb.toFixed(1)} MB · Swap: ${r.swap_mb.toFixed(1)} MB</div>
+        <div class="muted">Camera: ${esc(r.camera_name)} (${esc(r.camera_format)}) · ${esc(r.camera_path)}</div>
+        <div class="muted">Uptime: ${r.uptime_secs}s</div>
+      </div>
+      <div class="card">
+        <b>Clustering & Storage</b>
+        <div class="muted">Confident threshold (t_high): ${c.t_high}</div>
+        <div class="muted">Review band (t_low): ${c.t_low}</div>
+        <div class="muted">Chinese Whispers edge (t_cw): ${c.t_cw}</div>
+        <div class="muted">Crops disk usage: ${fmtBytes(s.disk_bytes)} / ${c.max_disk_mb} MB</div>
+        <div class="muted">Total samples: ${s.total_samples} · Ambiguous: ${s.ambiguous_samples}</div>
+        <div class="muted">Alerts: ${c.notifications_enabled ? 'Enabled' : 'Disabled'} (cooldown ${c.cooldown_secs}s)</div>
+      </div>
+    </div>`;
+}
+async function labelCluster(id) {
+  const name = document.getElementById('lbl-' + id).value.trim();
+  if (!name) return;
+  await api(`/api/clusters/${id}/label`, { method: 'POST', body: JSON.stringify({ name }) });
+  toast(`Labeled cluster #${id} as ${name}`);
+  refresh();
+}
+async function ignoreCluster(id) { await api(`/api/clusters/${id}/ignore`, { method: 'POST' }); toast('Cluster ignored'); refresh(); }
+async function deleteCluster(id) { if (!confirm(`Delete cluster #${id}?`)) return; await api(`/api/clusters/${id}/delete`, { method: 'POST' }); toast('Cluster deleted'); refresh(); }
+async function toggleNotify(id, enabled) { await api(`/api/persons/${id}/notify`, { method: 'POST', body: JSON.stringify({ enabled }) }); toast(enabled ? 'Alerts enabled' : 'Alerts muted'); }
+async function renamePerson(id, oldName) { const name = prompt('New name:', oldName); if (!name || !name.trim()) return; await api(`/api/persons/${id}/rename`, { method: 'POST', body: JSON.stringify({ name }) }); toast('Renamed'); refresh(); }
+async function deletePerson(id, name) { if (!confirm(`Remove label "${name}"?`)) return; await api(`/api/persons/${id}/delete`, { method: 'POST' }); toast('Person removed'); refresh(); }
+async function resolveSuggestion(id, action) { await api(`/api/suggestions/${id}/${action}`, { method: 'POST' }); toast(action === 'accept' ? 'Clusters merged' : 'Suggestion dismissed'); refresh(); }
+async function splitSample(id) { await api(`/api/samples/${id}/split`, { method: 'POST', body: '{}' }); toast('Moved to new cluster'); refresh(); }
+async function discardSample(id) { await api(`/api/samples/${id}/discard`, { method: 'POST' }); toast('Sample discarded'); refresh(); }
+async function triggerRefine() { const r = await api('/api/refine', { method: 'POST' }); toast(`Refinement done (${r.suggestions} suggestions)`); refresh(); }
+async function refresh() {
+  try {
+    const st = await loadStatus();
+    if (currentTab === 'clusters') await loadClusters();
+    else if (currentTab === 'persons') await loadPersons();
+    else if (currentTab === 'review') await loadReview();
+    else if (currentTab === 'sightings') await loadSightings();
+    else if (currentTab === 'settings') await loadSettings(st);
+  } catch (e) { console.error(e); }
+}
+refresh();
+setInterval(() => { if (!document.hidden) loadStatus().catch(() => {}); }, 3000);
+</script>
+</body>
+</html>

@@ -1,0 +1,12 @@
+[package]
+name = "camface-capture"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+camface-core = { path = "../camface-core" }
+log.workspace = true
+v4l.workspace = true
+zune-jpeg.workspace = true

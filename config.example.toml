@@ -1,0 +1,90 @@
+# CaM - Low-Footprint CPU-Only Face Monitoring Configuration
+
+[camera]
+# Primary camera matched first (by-id symlink or V4L2 card name)
+primary_name = "W100"
+primary_device = "/dev/v4l/by-id/usb-HP_Crgp._W100-video-index0"
+# Fallback cameras tried in order if primary is missing/busy
+fallback_names = ["HP HD Camera"]
+fallback_devices = ["/dev/v4l/by-id/usb-SunplusIT_Inc_HP_HD_Camera-video-index0"]
+# If true, fall back to any other valid V4L2 capture node supporting 640x480 YUYV/MJPG
+auto_fallback_any = true
+# When running on fallback, probe every N seconds to switch back to primary
+reprobe_primary_secs = 10
+width = 640
+height = 480
+fps = 15
+
+[sampling]
+# Mean absolute difference (0..255) on 80x60 luma thumbnail to trigger detection
+motion_threshold = 2.5
+# Even when static, run a single detection heartbeat every N seconds
+idle_heartbeat_secs = 1.0
+# Detection rate when motion is present but no face is currently tracked
+motion_fps = 6.0
+# Detection rate while tracking an active face
+track_fps = 8.0
+# Re-embed an already-matched tracklet every N seconds (unless a sharper frame arrives)
+track_refresh_secs = 1.0
+# Seconds without seeing a face before its tracklet expires
+track_ttl_secs = 1.5
+# Live browser preview FPS (only encodes when preview is open)
+preview_fps = 12.0
+
+[inference]
+ort_dylib_path = "/usr/lib/x86_64-linux-gnu/libonnxruntime.so.1.23"
+threads = 2
+# Compact arena trades slightly higher per-op latency for tighter peak RSS
+mem_arena = false
+detector_model = "models/det_2.5g.onnx"
+detector_input_size = 256
+det_score_threshold = 0.50
+det_nms_threshold = 0.40
+embedder_model = "models/edgeface_s_gamma_05.onnx"
+embedder_input_size = 112
+
+[quality]
+min_face_px = 56
+# Minimum variance of Laplacian on 112x112 grayscale aligned crop
+min_laplacian_var = 28.0
+max_roll_deg = 35.0
+min_mean_luma = 30.0
+max_mean_luma = 230.0
+# Minimum horizontal eye-to-nose symmetry balance (0..1; lower allows steeper side profiles)
+min_yaw_balance = 0.18
+
+[clustering]
+# Confident assignment threshold (cosine similarity)
+t_high = 0.52
+# Ambiguous review band: [t_low, t_high) -> logged for review, does not mutate centroid
+t_low = 0.38
+# Chinese Whispers edge threshold for offline merge suggestions
+t_cw = 0.50
+# Minimum agreeing detections in the same tracklet before spawning a new unlabeled cluster
+min_track_confirm_hits = 2
+min_track_agree_sim = 0.48
+# Diverse pose/lighting exemplars kept per cluster
+max_sub_centroids = 4
+# Bounded disk crops per cluster
+max_crops_per_cluster = 24
+# Periodic idle refinement pass interval (seconds)
+refine_interval_secs = 900
+# Sighting interval coalescing gap (seconds)
+sighting_gap_secs = 10
+
+[notifications]
+enabled = true
+# Cooldown per identified person (seconds)
+cooldown_secs = 60
+min_confidence = 0.52
+notify_unknown = false
+expire_ms = 5000
+
+[server]
+bind = "127.0.0.1:8765"
+
+[storage]
+db_path = "data/camface.db"
+crops_dir = "data/crops"
+unlabeled_retention_days = 14
+max_disk_mb = 250

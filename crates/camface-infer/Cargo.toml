@@ -1,0 +1,12 @@
+[package]
+name = "camface-infer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+camface-core = { path = "../camface-core" }
+log.workspace = true
+ort.workspace = true
+sha2.workspace = true
