@@ -17,8 +17,15 @@ mod tests {
             last_seen: Instant::now(),
             hits: 1,
             best_quality: 0.8,
+            last_quality: 0.8,
             last_embed_at: None,
             assigned_cluster: None,
+            person_name: None,
+            last_sim: 0.0,
+            emotion_probs: None,
+            emotion_label: None,
+            emotion_score: 0.0,
+            last_emotion_at: None,
             pending_seeds: Vec::new(),
         }
     }

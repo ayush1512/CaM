@@ -594,7 +594,9 @@ mod tests {
 
     #[test]
     fn ordering_prefers_w100_then_hp_fallback() {
-        let cfg = CameraConfig::default();
+        let mut cfg = CameraConfig::default();
+        cfg.primary_device = None;
+        cfg.fallback_devices.clear();
         let probed = vec![
             (
                 PathBuf::from("/dev/video0"),
@@ -625,7 +627,9 @@ mod tests {
 
     #[test]
     fn ordering_falls_back_when_w100_missing() {
-        let cfg = CameraConfig::default();
+        let mut cfg = CameraConfig::default();
+        cfg.primary_device = None;
+        cfg.fallback_devices.clear();
         let probed = vec![(
             PathBuf::from("/dev/video0"),
             PathBuf::from("/dev/video0"),

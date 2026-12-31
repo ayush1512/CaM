@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, anyhow};
-use camface_core::{FaceDetection, InferenceConfig, l2_normalize};
+use camface_core::{EmotionConfig, FaceDetection, InferenceConfig, l2_normalize};
 use log::info;
 use ort::session::Session;
 use ort::session::builder::GraphOptimizationLevel;
@@ -396,6 +396,79 @@ impl EdgeFaceEmbedder {
     }
 }
 
+pub struct EmotionClassifier {
+    session: Session,
+    input_name: String,
+    pub input_size: usize,
+}
+
+impl EmotionClassifier {
+    pub fn load(cfg: &EmotionConfig, infer_cfg: &InferenceConfig) -> Result<Self> {
+        let session = build_session(&cfg.model_path, infer_cfg.threads, infer_cfg.mem_arena)?;
+        let input_name = session
+            .inputs()
+            .first()
+            .map(|i| i.name().to_string())
+            .ok_or_else(|| anyhow!("emotion model has no inputs"))?;
+        info!(
+            "loaded emotion classifier {} (input={}, size={})",
+            cfg.model_path.display(),
+            input_name,
+            cfg.input_size
+        );
+        Ok(Self {
+            session,
+            input_name,
+            input_size: cfg.input_size as usize,
+        })
+    }
+
+    /// Run 8-class discrete emotion classification on a `[1, 3, input_size, input_size]`
+    /// ImageNet-normalized RGB NCHW tensor. Returns softmax probabilities.
+    pub fn classify(&mut self, nchw: &[f32]) -> Result<[f32; 8]> {
+        let s = self.input_size;
+        let shape = [1usize, 3, s, s];
+        let tensor = TensorRef::from_array_view((shape, nchw))
+            .context("failed to build emotion input tensor")?;
+        let outputs = self
+            .session
+            .run(ort::inputs![self.input_name.as_str() => tensor])
+            .context("emotion inference failed")?;
+        let (_name, val) = outputs
+            .iter()
+            .next()
+            .ok_or_else(|| anyhow!("emotion model returned no outputs"))?;
+        let (_dims, data) = val
+            .try_extract_tensor::<f32>()
+            .context("unexpected non-f32 emotion output")?;
+        anyhow::ensure!(
+            data.len() == 8,
+            "emotion output len {} != expected 8 classes",
+            data.len()
+        );
+        let logits: [f32; 8] = data.try_into().unwrap();
+        Ok(softmax8(logits))
+    }
+}
+
+pub fn softmax8(logits: [f32; 8]) -> [f32; 8] {
+    let max = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let mut out = [0.0f32; 8];
+    let mut sum = 0.0f32;
+    for i in 0..8 {
+        let e = (logits[i] - max).exp();
+        out[i] = e;
+        sum += e;
+    }
+    if sum > 1e-12 {
+        let inv = 1.0 / sum;
+        for v in &mut out {
+            *v *= inv;
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -440,5 +513,14 @@ mod tests {
         assert!((dets[0].bbox[0] - 16.0).abs() < 1e-4);
         assert!((dets[0].bbox[2] - 48.0).abs() < 1e-4);
         assert!((dets[0].landmarks[0][0] - 24.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn softmax8_is_stable_and_sums_to_one() {
+        let probs = softmax8([1000.0, 999.0, 998.0, 0.0, 1001.0, 997.0, 996.0, 995.0]);
+        let sum: f32 = probs.iter().sum();
+        assert!((sum - 1.0).abs() < 1e-5);
+        assert!(probs.iter().all(|p| p.is_finite() && *p >= 0.0));
+        assert!(probs[4] > probs[0]);
     }
 }

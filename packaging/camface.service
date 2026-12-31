@@ -15,8 +15,8 @@ RestartSec=5
 Nice=10
 IOSchedulingClass=idle
 CPUQuota=30%
-MemoryHigh=96M
-MemoryMax=160M
+MemoryHigh=128M
+MemoryMax=224M
 
 # Security hardening (allows V4L2 camera, DBus, and X11 socket access for notify-send)
 NoNewPrivileges=true

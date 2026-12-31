@@ -17,10 +17,28 @@ pub struct Tracklet {
     pub last_seen: Instant,
     pub hits: usize,
     pub best_quality: f32,
+    pub last_quality: f32,
     pub last_embed_at: Option<Instant>,
     pub assigned_cluster: Option<i64>,
+    pub person_name: Option<String>,
+    pub last_sim: f32,
+    pub emotion_probs: Option<[f32; 8]>,
+    pub emotion_label: Option<&'static str>,
+    pub emotion_score: f32,
+    pub last_emotion_at: Option<Instant>,
     pub pending_seeds: Vec<PendingSeed>,
 }
+
+pub const EMOTION_LABELS: [&str; 8] = [
+    "Anger",
+    "Contempt",
+    "Disgust",
+    "Fear",
+    "Happiness",
+    "Neutral",
+    "Sadness",
+    "Surprise",
+];
 
 impl Tracklet {
     /// Decide whether this frame deserves an embedding inference call.
@@ -42,6 +60,39 @@ impl Tracklet {
         if quality > self.best_quality {
             self.best_quality = quality;
         }
+    }
+
+    pub fn should_eval_emotion(&self, now: Instant, interval: Duration) -> bool {
+        match self.last_emotion_at {
+            None => true,
+            Some(last) => now.duration_since(last) >= interval,
+        }
+    }
+
+    /// Update smoothed emotion probabilities with EMA and cache the argmax label/score.
+    pub fn update_emotion(&mut self, probs: [f32; 8], alpha: f32, now: Instant) {
+        let a = alpha.clamp(0.05, 1.0);
+        let smoothed = match self.emotion_probs {
+            None => probs,
+            Some(prev) => {
+                let mut out = [0.0f32; 8];
+                for i in 0..8 {
+                    out[i] = prev[i] * (1.0 - a) + probs[i] * a;
+                }
+                out
+            }
+        };
+        let (mut best_i, mut best_p) = (0usize, smoothed[0]);
+        for (i, &p) in smoothed.iter().enumerate().skip(1) {
+            if p > best_p {
+                best_p = p;
+                best_i = i;
+            }
+        }
+        self.emotion_probs = Some(smoothed);
+        self.emotion_label = Some(EMOTION_LABELS[best_i]);
+        self.emotion_score = best_p;
+        self.last_emotion_at = Some(now);
     }
 }
 
@@ -103,8 +154,15 @@ impl Tracker {
                     last_seen: now,
                     hits: 1,
                     best_quality: 0.0,
+                    last_quality: 0.0,
                     last_embed_at: None,
                     assigned_cluster: None,
+                    person_name: None,
+                    last_sim: 0.0,
+                    emotion_probs: None,
+                    emotion_label: None,
+                    emotion_score: 0.0,
+                    last_emotion_at: None,
                     pending_seeds: Vec::new(),
                 });
                 used_tracks.push(true);
@@ -117,6 +175,21 @@ impl Tracker {
 
     pub fn get_mut(&mut self, id: u64) -> Option<&mut Tracklet> {
         self.tracks.iter_mut().find(|t| t.id == id)
+    }
+
+    pub fn get(&self, id: u64) -> Option<&Tracklet> {
+        self.tracks.iter().find(|t| t.id == id)
+    }
+
+    pub fn active_tracks(&self) -> &[Tracklet] {
+        &self.tracks
+    }
+
+    pub fn clear_identity_cache(&mut self) {
+        for trk in &mut self.tracks {
+            trk.person_name = None;
+            trk.last_embed_at = None;
+        }
     }
 
     pub fn clear(&mut self) {
@@ -162,5 +235,28 @@ mod tests {
 
         let ids3 = tracker.update(&[det(108.0, 104.0, 80.0)], t0 + Duration::from_secs(3));
         assert_ne!(ids1, ids3);
+    }
+
+    #[test]
+    fn emotion_ema_smooths_and_gates_by_interval() {
+        let mut tracker = Tracker::new(Duration::from_secs(2));
+        let t0 = Instant::now();
+        let ids = tracker.update(&[det(100.0, 100.0, 80.0)], t0);
+        let trk = tracker.get_mut(ids[0]).unwrap();
+        assert!(trk.should_eval_emotion(t0, Duration::from_millis(400)));
+
+        let mut happy = [0.0f32; 8];
+        happy[4] = 1.0;
+        trk.update_emotion(happy, 0.5, t0);
+        assert_eq!(trk.emotion_label, Some("Happiness"));
+        assert!(!trk.should_eval_emotion(t0 + Duration::from_millis(200), Duration::from_millis(400)));
+        assert!(trk.should_eval_emotion(t0 + Duration::from_millis(450), Duration::from_millis(400)));
+
+        // Single noisy Neutral spike should not flip label immediately with alpha=0.4.
+        let mut neutral = [0.0f32; 8];
+        neutral[5] = 1.0;
+        trk.update_emotion(neutral, 0.4, t0 + Duration::from_millis(450));
+        assert_eq!(trk.emotion_label, Some("Happiness"));
+        assert!((trk.emotion_score - 0.6).abs() < 1e-5);
     }
 }

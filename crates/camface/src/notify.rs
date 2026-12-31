@@ -43,6 +43,7 @@ impl Notifier {
         name: &str,
         similarity: f32,
         camera_name: &str,
+        emotion: Option<(&str, f32)>,
         crop_abs_path: Option<&Path>,
     ) {
         if !self.enabled || similarity < self.min_confidence {
@@ -55,10 +56,7 @@ impl Notifier {
             return;
         }
         let summary = format!("Person Identified: {name}");
-        let body = format!(
-            "Match: {:.0}% · Seen on {camera_name}",
-            (similarity * 100.0).clamp(0.0, 100.0)
-        );
+        let body = format_person_body(similarity, camera_name, emotion);
         send_desktop_notification(&summary, &body, crop_abs_path, self.expire_ms);
     }
 
@@ -141,6 +139,21 @@ pub fn send_desktop_notification(
     });
 }
 
+pub fn format_person_body(
+    similarity: f32,
+    camera_name: &str,
+    emotion: Option<(&str, f32)>,
+) -> String {
+    let pct = (similarity * 100.0).clamp(0.0, 100.0);
+    match emotion {
+        Some((label, score)) => {
+            let epct = (score * 100.0).clamp(0.0, 100.0);
+            format!("Match: {pct:.0}% · {label} ({epct:.0}%) · Seen on {camera_name}")
+        }
+        None => format!("Match: {pct:.0}% · Seen on {camera_name}"),
+    }
+}
+
 fn current_uid() -> u32 {
     unsafe extern "C" {
         fn getuid() -> u32;
@@ -164,5 +177,13 @@ mod tests {
         assert!(!n.can_notify("person:Alice", t0 + Duration::from_secs(30)));
         assert!(n.can_notify("person:Alice", t0 + Duration::from_secs(61)));
         assert!(n.can_notify("person:Bob", t0 + Duration::from_secs(10)));
+    }
+
+    #[test]
+    fn format_person_body_includes_emotion_when_present() {
+        let with = format_person_body(0.84, "W100", Some(("Happiness", 0.78)));
+        assert_eq!(with, "Match: 84% · Happiness (78%) · Seen on W100");
+        let without = format_person_body(0.84, "W100", None);
+        assert_eq!(without, "Match: 84% · Seen on W100");
     }
 }

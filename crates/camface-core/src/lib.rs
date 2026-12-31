@@ -10,6 +10,7 @@ pub struct AppConfig {
     pub camera: CameraConfig,
     pub sampling: SamplingConfig,
     pub inference: InferenceConfig,
+    pub emotion: EmotionConfig,
     pub quality: QualityConfig,
     pub clustering: ClusteringConfig,
     pub notifications: NotificationConfig,
@@ -23,6 +24,7 @@ impl Default for AppConfig {
             camera: CameraConfig::default(),
             sampling: SamplingConfig::default(),
             inference: InferenceConfig::default(),
+            emotion: EmotionConfig::default(),
             quality: QualityConfig::default(),
             clustering: ClusteringConfig::default(),
             notifications: NotificationConfig::default(),
@@ -152,6 +154,47 @@ impl Default for InferenceConfig {
             embedder_input_size: 112,
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EmotionConfig {
+    pub enabled: bool,
+    pub model_path: PathBuf,
+    pub input_size: u32,
+    pub bbox_padding: f32,
+    pub interval_ms: u64,
+    pub ema_alpha: f32,
+    pub include_in_notify: bool,
+}
+
+impl Default for EmotionConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            model_path: PathBuf::from("models/enet_b0_8_best_vgaf.onnx"),
+            input_size: 224,
+            bbox_padding: 0.12,
+            interval_ms: 400,
+            ema_alpha: 0.45,
+            include_in_notify: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LiveFace {
+    pub track_id: u64,
+    pub bbox: [f32; 4],
+    pub frame_w: u32,
+    pub frame_h: u32,
+    pub label: String,
+    pub cluster_id: Option<i64>,
+    pub identified: bool,
+    pub match_score: f32,
+    pub quality: f32,
+    pub emotion: Option<String>,
+    pub emotion_score: Option<f32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

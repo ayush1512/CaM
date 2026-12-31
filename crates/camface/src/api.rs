@@ -104,6 +104,15 @@ fn handle_request(mut req: Request, shared: &SharedState, store: &Store) -> Resu
         return respond_json(req, 200, &store.list_sightings(100)?);
     }
 
+    if method == Method::Get && path == "/api/live_faces" {
+        let faces = shared
+            .live_faces
+            .lock()
+            .map(|f| f.clone())
+            .unwrap_or_default();
+        return respond_json(req, 200, &faces);
+    }
+
     if method == Method::Get && let Some(rest) = path.strip_prefix("/api/crops/") {
         return serve_crop(req, &store.crops_dir, rest);
     }

@@ -40,7 +40,9 @@
   input[type="text"] { background: #0e1116; border: 1px solid var(--border); color: var(--text);
                        border-radius: 6px; padding: 6px 8px; font-size: 12px; width: 100%; }
   .preview-box { margin-bottom: 16px; background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 12px; text-align: center; }
-  .preview-box img { max-width: 100%; max-height: 360px; border-radius: 8px; }
+  .preview-stage { position: relative; display: inline-block; max-width: 100%; line-height: 0; }
+  .preview-stage img { max-width: 100%; max-height: 420px; border-radius: 8px; display: block; }
+  .preview-stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; border-radius: 8px; }
   table { width: 100%; border-collapse: collapse; background: var(--card); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
   th, td { text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--border); font-size: 13px; }
   th { color: var(--muted); font-weight: 600; font-size: 12px; background: #141820; }
@@ -71,8 +73,11 @@
 </nav>
 <main>
   <div id="previewBox" class="preview-box hidden">
-    <img id="previewImg" alt="Live camera preview" />
-    <div class="muted" style="margin-top:6px">Preview encodes JPEG frames only while open (0% overhead when closed).</div>
+    <div class="preview-stage">
+      <img id="previewImg" alt="Live camera preview" />
+      <canvas id="previewOverlay"></canvas>
+    </div>
+    <div class="muted" style="margin-top:6px">Preview &amp; overlay labels run only while open (0% overhead when closed).</div>
   </div>
   <section id="tab-clusters"></section>
   <section id="tab-persons" class="hidden"></section>
@@ -84,6 +89,7 @@
 <script>
 let currentTab = 'clusters';
 let previewOn = false;
+let overlayTimer = null;
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -110,6 +116,88 @@ async function api(path, opts={}) {
   if (!res.ok) throw new Error(await res.text());
   return res.json();
 }
+function drawOverlay(faces) {
+  const img = document.getElementById('previewImg');
+  const canvas = document.getElementById('previewOverlay');
+  const rect = img.getBoundingClientRect();
+  if (!rect.width || !rect.height) return;
+  const dpr = window.devicePixelRatio || 1;
+  const cw = Math.round(rect.width * dpr);
+  const ch = Math.round(rect.height * dpr);
+  if (canvas.width !== cw || canvas.height !== ch) {
+    canvas.width = cw;
+    canvas.height = ch;
+  }
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, rect.width, rect.height);
+  if (!faces || !faces.length) return;
+
+  ctx.font = '600 12px system-ui, -apple-system, sans-serif';
+  ctx.textBaseline = 'middle';
+
+  for (const f of faces) {
+    const sx = rect.width / (f.frame_w || 640);
+    const sy = rect.height / (f.frame_h || 480);
+    const x1 = f.bbox[0] * sx;
+    const y1 = f.bbox[1] * sy;
+    const w = (f.bbox[2] - f.bbox[0]) * sx;
+    const h = (f.bbox[3] - f.bbox[1]) * sy;
+    const color = f.identified ? '#2ecc71' : (f.cluster_id != null ? '#f59e0b' : '#94a3b8');
+
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(x1, y1, w, h, 6);
+    else ctx.rect(x1, y1, w, h);
+    ctx.stroke();
+
+    // Top pill: Name (or Cluster #id) · Match%
+    const scoreTxt = f.match_score > 0 ? ` · ${Math.round(f.match_score * 100)}%` : '';
+    const topText = `${f.label}${scoreTxt}`;
+    const topW = ctx.measureText(topText).width + 12;
+    const topH = 20;
+    const topX = Math.max(2, Math.min(x1, rect.width - topW - 2));
+    const topY = y1 > topH + 4 ? y1 - topH - 4 : y1 + 4;
+    ctx.fillStyle = 'rgba(15, 17, 21, 0.82)';
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(topX, topY, topW, topH, 5);
+    else ctx.rect(topX, topY, topW, topH);
+    ctx.fill();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.fillStyle = '#f1f5f9';
+    ctx.fillText(topText, topX + 6, topY + topH / 2);
+
+    // Bottom pill: Discrete emotion · confidence%
+    if (f.emotion) {
+      const emoPct = f.emotion_score != null ? ` · ${Math.round(f.emotion_score * 100)}%` : '';
+      const emoText = `${f.emotion}${emoPct}`;
+      const emoW = ctx.measureText(emoText).width + 12;
+      const emoH = 19;
+      const emoX = Math.max(2, Math.min(x1, rect.width - emoW - 2));
+      const emoY = Math.min(rect.height - emoH - 2, y1 + h + 4);
+      ctx.fillStyle = 'rgba(15, 17, 21, 0.82)';
+      ctx.beginPath();
+      if (ctx.roundRect) ctx.roundRect(emoX, emoY, emoW, emoH, 5);
+      else ctx.rect(emoX, emoY, emoW, emoH);
+      ctx.fill();
+      ctx.strokeStyle = '#60a5fa';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.fillStyle = '#dbeafe';
+      ctx.fillText(emoText, emoX + 6, emoY + emoH / 2);
+    }
+  }
+}
+async function pollOverlay() {
+  if (!previewOn || document.hidden) return;
+  try {
+    const faces = await api('/api/live_faces');
+    drawOverlay(faces);
+  } catch (_) {}
+}
 function togglePreview() {
   previewOn = !previewOn;
   const box = document.getElementById('previewBox');
@@ -119,10 +207,14 @@ function togglePreview() {
     box.classList.remove('hidden');
     img.src = '/api/preview.mjpg?t=' + Date.now();
     btn.textContent = 'Hide Preview';
+    pollOverlay();
+    overlayTimer = setInterval(pollOverlay, 140);
   } else {
     box.classList.add('hidden');
     img.src = '';
     btn.textContent = 'Live Preview';
+    if (overlayTimer) { clearInterval(overlayTimer); overlayTimer = null; }
+    drawOverlay([]);
   }
 }
 function switchTab(tab) {
@@ -263,6 +355,7 @@ async function loadSettings(statusData) {
       <div class="card">
         <b>Runtime & Memory</b>
         <div class="muted">Embedder: ${esc(r.embedder_model_id)} (${r.embedder_dim}-d)</div>
+        <div class="muted">Emotion: ${r.emotion_enabled ? `Enabled (${(r.emo_ms || 0).toFixed(1)} ms)` : 'Disabled'}</div>
         <div class="muted">Current RSS: ${r.rss_mb.toFixed(1)} MB · Peak HWM: ${r.hwm_mb.toFixed(1)} MB · Swap: ${r.swap_mb.toFixed(1)} MB</div>
         <div class="muted">Camera: ${esc(r.camera_name)} (${esc(r.camera_format)}) · ${esc(r.camera_path)}</div>
         <div class="muted">Uptime: ${r.uptime_secs}s</div>

@@ -43,6 +43,19 @@ det_nms_threshold = 0.40
 embedder_model = "models/edgeface_s_gamma_05.onnx"
 embedder_input_size = 112
 
+[emotion]
+enabled = true
+model_path = "models/enet_b0_8_best_vgaf.onnx"
+input_size = 224
+# Padding around face bounding box so eyebrows/forehead/chin remain visible
+bbox_padding = 0.12
+# Minimum interval between emotion evaluations per tracklet when preview is open
+interval_ms = 400
+# EMA smoothing factor (0..1) to avoid frame-to-frame label flicker
+ema_alpha = 0.45
+# Include discrete emotion in notify-send alert text (not stored in DB)
+include_in_notify = true
+
 [quality]
 min_face_px = 56
 # Minimum variance of Laplacian on 112x112 grayscale aligned crop

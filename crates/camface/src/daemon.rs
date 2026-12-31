@@ -3,10 +3,11 @@ use anyhow::Result;
 use camface_capture::{CameraSession, FrameScratch, PixelFormat, yuyv_to_scrfd_nchw};
 use camface_cluster::online::{MatchKind, OnlineClusterer};
 use camface_cluster::refiner::run_refinement_pass;
-use camface_core::{AppConfig, ProcMemory};
-use camface_infer::{EdgeFaceEmbedder, ScrfdDetector, init_ort};
+use camface_core::{AppConfig, LiveFace, ProcMemory};
+use camface_infer::{EdgeFaceEmbedder, EmotionClassifier, ScrfdDetector, init_ort};
 use camface_store::Store;
 use camface_vision::align::{align_face_rgb, rgb_hwc_to_nchw_norm};
+use camface_vision::crop_padded_rgb_to_imagenet_nchw;
 use camface_vision::encode_rgb_jpeg;
 use camface_vision::letterbox_rgb_to_scrfd_nchw;
 use camface_vision::quality::assess_face;
@@ -29,6 +30,8 @@ pub struct RuntimeSnapshot {
     pub detect_fps: f32,
     pub det_ms: f32,
     pub emb_ms: f32,
+    pub emo_ms: f32,
+    pub emotion_enabled: bool,
     pub faces_in_view: usize,
     pub last_motion_mad: f32,
     pub rss_mb: f64,
@@ -52,6 +55,7 @@ pub struct SharedState {
     pub refine_now: AtomicBool,
     pub preview_clients: AtomicUsize,
     pub status: Mutex<RuntimeSnapshot>,
+    pub live_faces: Mutex<Vec<LiveFace>>,
     pub preview: (Mutex<PreviewSlot>, Condvar),
 }
 
@@ -64,6 +68,7 @@ impl SharedState {
             refine_now: AtomicBool::new(false),
             preview_clients: AtomicUsize::new(0),
             status: Mutex::new(RuntimeSnapshot::default()),
+            live_faces: Mutex::new(Vec::new()),
             preview: (Mutex::new(PreviewSlot::default()), Condvar::new()),
         })
     }
@@ -100,6 +105,25 @@ pub fn run_capture_loop(shared: Arc<SharedState>) -> Result<()> {
     init_ort(&cfg.inference.ort_dylib_path)?;
     let mut detector = ScrfdDetector::load(&cfg.inference)?;
     let mut embedder = EdgeFaceEmbedder::load(&cfg.inference)?;
+    let mut emotion_clf = if cfg.emotion.enabled {
+        if cfg.emotion.model_path.exists() {
+            match EmotionClassifier::load(&cfg.emotion, &cfg.inference) {
+                Ok(c) => Some(c),
+                Err(e) => {
+                    warn!("failed to load emotion model (continuing without emotion): {e:#}");
+                    None
+                }
+            }
+        } else {
+            warn!(
+                "emotion model not found at {} (continuing without emotion)",
+                cfg.emotion.model_path.display()
+            );
+            None
+        }
+    } else {
+        None
+    };
 
     let store = Store::open(&cfg.storage.db_path, &cfg.storage.crops_dir)?;
     store.ensure_model_meta(&embedder.model_id, embedder.dim, &embedder.sha256)?;
@@ -108,10 +132,17 @@ pub fn run_capture_loop(shared: Arc<SharedState>) -> Result<()> {
 
     let det_size = detector.input_size;
     let emb_size = embedder.input_size;
+    let emo_size = emotion_clf.as_ref().map(|c| c.input_size).unwrap_or(224);
+    let emo_interval = Duration::from_millis(cfg.emotion.interval_ms);
     let mut scratch = FrameScratch::new(cfg.camera.width, cfg.camera.height);
     let mut det_tensor = vec![0.0f32; 3 * det_size * det_size];
     let mut aligned_rgb = vec![0u8; 3 * emb_size * emb_size];
     let mut emb_tensor = vec![0.0f32; 3 * emb_size * emb_size];
+    let mut emo_tensor = if emotion_clf.is_some() {
+        vec![0.0f32; 3 * emo_size * emo_size]
+    } else {
+        Vec::new()
+    };
     let mut tracker = Tracker::new(Duration::from_secs_f32(cfg.sampling.track_ttl_secs));
 
     let mut camera: Option<CameraSession> = None;
@@ -127,6 +158,7 @@ pub fn run_capture_loop(shared: Arc<SharedState>) -> Result<()> {
     let mut measured_fps = 0.0f32;
     let mut last_det_ms = 0.0f32;
     let mut last_emb_ms = 0.0f32;
+    let mut last_emo_ms = 0.0f32;
     let mut last_faces = 0usize;
     let mut last_mad = 0.0f32;
     let preview_interval = Duration::from_secs_f32(1.0 / cfg.sampling.preview_fps.max(1.0));
@@ -135,13 +167,15 @@ pub fn run_capture_loop(shared: Arc<SharedState>) -> Result<()> {
         s.running = true;
         s.embedder_model_id = embedder.model_id.clone();
         s.embedder_dim = embedder.dim;
+        s.emotion_enabled = emotion_clf.is_some();
     }
 
     while !shared.shutdown.load(Ordering::Relaxed) {
-        if shared.reload_clusters.swap(false, Ordering::AcqRel)
-            && let Err(e) = clusterer.reload(&store)
-        {
-            warn!("cluster reload failed: {e:#}");
+        if shared.reload_clusters.swap(false, Ordering::AcqRel) {
+            if let Err(e) = clusterer.reload(&store) {
+                warn!("cluster reload failed: {e:#}");
+            }
+            tracker.clear_identity_cache();
         }
 
         if shared.refine_now.swap(false, Ordering::AcqRel)
@@ -221,8 +255,8 @@ pub fn run_capture_loop(shared: Arc<SharedState>) -> Result<()> {
         let cam_path = sess.info.path.display().to_string();
         let is_fallback = sess.info.is_fallback;
 
-        let preview_needed = shared.preview_clients.load(Ordering::Relaxed) > 0
-            && last_preview_pub.elapsed() >= preview_interval;
+        let preview_active = shared.preview_clients.load(Ordering::Relaxed) > 0;
+        let preview_needed = preview_active && last_preview_pub.elapsed() >= preview_interval;
 
         let now = Instant::now();
         let min_interval = if tracker.has_active() {
@@ -325,7 +359,7 @@ pub fn run_capture_loop(shared: Arc<SharedState>) -> Result<()> {
             let track_ids = tracker.update(&dets, now);
             let refresh_dur = Duration::from_secs_f32(cfg.sampling.track_refresh_secs);
 
-            for (det, tid) in dets.iter().zip(track_ids.into_iter()) {
+            for (det, tid) in dets.iter().zip(track_ids.iter().copied()) {
                 let ok = align_face_rgb(
                     &scratch.rgb,
                     cam_w as usize,
@@ -338,13 +372,45 @@ pub fn run_capture_loop(shared: Arc<SharedState>) -> Result<()> {
                     continue;
                 }
                 let q = assess_face(det, &aligned_rgb, emb_size, &cfg.quality);
-                if !q.accepted {
-                    continue;
-                }
-                let Some(trk) = tracker.get_mut(tid) else {
-                    continue;
+                let (want_embed, want_emotion_preview) = match tracker.get_mut(tid) {
+                    Some(trk) => {
+                        trk.last_quality = q.score;
+                        (
+                            q.accepted && trk.should_embed(now, q.score, refresh_dur),
+                            preview_active
+                                && emotion_clf.is_some()
+                                && trk.should_eval_emotion(now, emo_interval),
+                        )
+                    }
+                    None => continue,
                 };
-                if !trk.should_embed(now, q.score, refresh_dur) {
+
+                // Run emotion inference only when preview is open (throttled) or when embedding/alerting.
+                if let Some(ref mut emo) = emotion_clf
+                    && (want_emotion_preview || (want_embed && cfg.emotion.include_in_notify))
+                {
+                    let emo_t0 = Instant::now();
+                    crop_padded_rgb_to_imagenet_nchw(
+                        &scratch.rgb,
+                        cam_w as usize,
+                        cam_h as usize,
+                        det.bbox,
+                        cfg.emotion.bbox_padding,
+                        emo_size,
+                        &mut emo_tensor,
+                    );
+                    match emo.classify(&emo_tensor) {
+                        Ok(probs) => {
+                            if let Some(trk) = tracker.get_mut(tid) {
+                                trk.update_emotion(probs, cfg.emotion.ema_alpha, now);
+                            }
+                        }
+                        Err(e) => warn!("emotion inference failed: {e:#}"),
+                    }
+                    last_emo_ms = emo_t0.elapsed().as_secs_f32() * 1000.0;
+                }
+
+                if !want_embed {
                     continue;
                 }
 
@@ -366,8 +432,16 @@ pub fn run_capture_loop(shared: Arc<SharedState>) -> Result<()> {
                     }
                 };
 
+                let Some(trk) = tracker.get_mut(tid) else {
+                    continue;
+                };
                 trk.mark_embedded(now, q.score);
                 let bbox_size = q.min_side_px.round() as i32;
+                let trk_emotion = if cfg.emotion.include_in_notify {
+                    trk.emotion_label.map(|l| (l, trk.emotion_score))
+                } else {
+                    None
+                };
                 match clusterer.ingest(
                     &store,
                     trk,
@@ -379,6 +453,10 @@ pub fn run_capture_loop(shared: Arc<SharedState>) -> Result<()> {
                     &cfg.clustering,
                 ) {
                     Ok(outcome) => {
+                        if matches!(outcome.kind, MatchKind::ConfidentMatch | MatchKind::NewCluster) {
+                            trk.person_name = outcome.person_name.clone();
+                            trk.last_sim = outcome.similarity;
+                        }
                         let abs_crop = outcome
                             .crop_path
                             .as_deref()
@@ -392,6 +470,7 @@ pub fn run_capture_loop(shared: Arc<SharedState>) -> Result<()> {
                                         pname,
                                         outcome.similarity,
                                         &cam_label,
+                                        trk_emotion,
                                         abs_crop.as_deref(),
                                     );
                                 }
@@ -410,6 +489,58 @@ pub fn run_capture_loop(shared: Arc<SharedState>) -> Result<()> {
                     Err(e) => warn!("clustering ingest failed: {e:#}"),
                 }
             }
+
+            // Publish lightweight overlay snapshot only when someone is viewing the live preview.
+            if preview_active {
+                let mut faces_out = Vec::with_capacity(dets.len());
+                for (det, tid) in dets.iter().zip(track_ids.iter().copied()) {
+                    let (label, cluster_id, identified, match_score, quality, emotion, emotion_score) =
+                        match tracker.get(tid) {
+                            Some(trk) => {
+                                let (lbl, ident) = if let Some(ref pname) = trk.person_name {
+                                    (pname.clone(), true)
+                                } else if let Some(cid) = trk.assigned_cluster {
+                                    (format!("Cluster #{cid}"), false)
+                                } else {
+                                    ("Detecting…".to_string(), false)
+                                };
+                                (
+                                    lbl,
+                                    trk.assigned_cluster,
+                                    ident,
+                                    trk.last_sim,
+                                    trk.last_quality,
+                                    trk.emotion_label.map(|s| s.to_string()),
+                                    trk.emotion_label.map(|_| trk.emotion_score),
+                                )
+                            }
+                            None => ("Detecting…".to_string(), None, false, 0.0, 0.0, None, None),
+                        };
+                    faces_out.push(LiveFace {
+                        track_id: tid,
+                        bbox: det.bbox,
+                        frame_w: cam_w,
+                        frame_h: cam_h,
+                        label,
+                        cluster_id,
+                        identified,
+                        match_score,
+                        quality,
+                        emotion,
+                        emotion_score,
+                    });
+                }
+                if let Ok(mut lf) = shared.live_faces.lock() {
+                    *lf = faces_out;
+                }
+            }
+        }
+
+        if !preview_active
+            && let Ok(mut lf) = shared.live_faces.lock()
+            && !lf.is_empty()
+        {
+            lf.clear();
         }
 
         // Lazy JPEG preview: ZERO encode cost unless a browser tab has live preview open.
@@ -438,6 +569,7 @@ pub fn run_capture_loop(shared: Arc<SharedState>) -> Result<()> {
                 s.detect_fps = measured_fps;
                 s.det_ms = last_det_ms;
                 s.emb_ms = last_emb_ms;
+                s.emo_ms = last_emo_ms;
                 s.faces_in_view = last_faces;
                 s.last_motion_mad = last_mad;
                 s.rss_mb = mem.rss_mb();
